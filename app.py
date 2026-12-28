@@ -64,15 +64,15 @@ with st.sidebar:
     # Scopus file upload
     scopus_file = st.file_uploader(
         "Scopus Export File",
-        type=['xlsx', 'xls', 'csv'],
-        help="Upload Scopus export file. Formats: xlsx, xls, csv"
+        type=['xlsx', 'csv'],
+        help="Upload Scopus export file. Formats: xlsx, csv (UTF-8)"
     )
 
     # United file upload
     united_file = st.file_uploader(
         "United Database File",
-        type=['xlsx', 'xls', 'csv'],
-        help="Upload file with existing articles. Formats: xlsx, xls, csv"
+        type=['xlsx', 'csv'],
+        help="Upload file with existing articles. Formats: xlsx, csv (UTF-8)"
     )
 
     # United sheet name
@@ -250,7 +250,7 @@ if analysis is not None and st.session_state.inputs == inputs:
         pairs = st.data_editor(
             pairs,
             key=f"decisions_{st.session_state.run}",
-            column_config={'Decision': st.column_config.SelectboxColumn(options=['', SAME, DIFFERENT], width='medium')},
+            column_config={'Decision': st.column_config.SelectboxColumn(options=[SAME, DIFFERENT], width='medium')},
             disabled=[column for column in pairs.columns if column != 'Decision'],
             hide_index=True,
             use_container_width=True
@@ -268,7 +268,7 @@ if analysis is not None and st.session_state.inputs == inputs:
                 st.caption(f"After year filter: {stats['after_year_filter_scopus']}")
 
         with col2:
-            st.metric("Articles with Affiliated Authors", stats['affiliated_articles'])
+            st.metric("With Affiliated Authors", stats['affiliated_articles'])
             if stats['no_affiliated_authors'] > 0:
                 st.caption(f"Without affiliated authors: {stats['no_affiliated_authors']}")
 

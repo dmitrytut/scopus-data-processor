@@ -64,10 +64,7 @@ def read_table(file, required, sheet_name=0):
                          skip_blank_lines=False)
         df = df.apply(lambda column: column.map(_csv_value))
     else:
-        try:
-            df = pd.read_excel(io.BytesIO(data), sheet_name=sheet_name)
-        except ImportError:
-            raise ValueError(f'{file.name}: the old .xls format is not supported, save the file as .xlsx') from None
+        df = pd.read_excel(io.BytesIO(data), sheet_name=sheet_name)
 
     df = df.rename(columns={
         name: str(name).strip().upper() for name in df.columns if str(name).strip().upper() in IDENTIFIERS
