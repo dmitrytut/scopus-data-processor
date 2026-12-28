@@ -2,7 +2,6 @@
 Streamlit application for processing Scopus data
 """
 import streamlit as st
-import pandas as pd
 from datetime import datetime
 import io
 import os
@@ -15,7 +14,18 @@ from config import (
     HIGHLIGHT_COLOR_MULTIPLE_DEPTS,
     DEFAULT_UNITED_SHEET_NAME
 )
-from utils import process_scopus_data, export_to_excel_with_highlighting
+from utils import (
+    DIFFERENT,
+    SAME,
+    build_results,
+    enrich_united,
+    export_report,
+    export_to_excel_with_highlighting,
+    process_scopus_data,
+    read_table
+)
+
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 # Page configuration
@@ -30,14 +40,11 @@ st.title("📊 Scopus Data Processor")
 st.markdown("---")
 
 # Initialize session state
-if 'processed' not in st.session_state:
-    st.session_state.processed = False
-if 'result_df' not in st.session_state:
-    st.session_state.result_df = None
-if 'stats' not in st.session_state:
-    st.session_state.stats = None
-if 'output_buffer' not in st.session_state:
-    st.session_state.output_buffer = None
+if 'analysis' not in st.session_state:
+    st.session_state.analysis = None  # result of the last run
+    st.session_state.inputs = None  # files and settings of that run
+    st.session_state.run = 0
+    st.session_state.enriched = None
 
 # ============== SIDEBAR ==============
 with st.sidebar:
@@ -159,29 +166,42 @@ with st.sidebar:
         min_value=80,
         max_value=100,
         value=DEFAULT_FUZZY_MATCH_THRESHOLD,
-        help="Similarity threshold for duplicate detection (95%+ recommended)"
+        help="Articles with titles at least this similar are offered for manual review. "
+             "Similarity alone never excludes an article"
     )
+
+# A result is shown only for the files and settings it was made from
+inputs = (
+    scopus_file and scopus_file.file_id,
+    united_file and united_file.file_id,
+    united_sheet_name,
+    affiliation_keywords,
+    affiliation_exclude_keywords,
+    selected_years,
+    title_exclude_keywords,
+    fuzzy_threshold
+)
 
 # ============== MAIN AREA ==============
 
 # Check if all files are uploaded
 if process_button:
+    st.session_state.analysis = None
     if not scopus_file:
         st.error("❌ Please upload Scopus Export file")
     elif not united_file:
         st.error("❌ Please upload United database file")
+    elif selected_years == []:
+        st.error("❌ Please select at least one year or disable year filtering")
     else:
         # Load data
         with st.spinner("📂 Loading files..."):
             try:
-                # Load Scopus
-                df_scopus = pd.read_excel(scopus_file)
-
-                # Load United
-                df_united = pd.read_excel(united_file, sheet_name=united_sheet_name)
-
-                # Create empty departments dataframe (departments now extracted from affiliations)
-                df_departments = pd.DataFrame(columns=['Author Name', 'Departament'])
+                df_scopus = read_table(
+                    scopus_file,
+                    required=['Title', 'Year', 'Authors with affiliations', 'Author full names']
+                )
+                df_united = read_table(united_file, required=['Title', 'Year'], sheet_name=united_sheet_name)
 
                 st.success(f"✅ Files loaded successfully")
                 st.info(f"📊 Scopus: {len(df_scopus)} articles | United: {len(df_united)} articles")
@@ -193,58 +213,89 @@ if process_button:
         # Process data
         with st.spinner("⚙️ Processing data..."):
             try:
-                result_df, stats = process_scopus_data(
+                st.session_state.analysis = process_scopus_data(
                     df_scopus,
                     df_united,
-                    df_departments,
                     threshold=fuzzy_threshold,
-                    year=selected_years if year_filter_enabled else None,
-                    title_exclude_keywords=title_exclude_keywords if title_filter_enabled else None,
+                    year=selected_years,
+                    title_exclude_keywords=title_exclude_keywords,
                     affiliation_keywords=affiliation_keywords,
                     affiliation_exclude_keywords=affiliation_exclude_keywords
                 )
 
-                # Save to session state
-                st.session_state.result_df = result_df
-                st.session_state.stats = stats
-                st.session_state.processed = True
+                st.session_state.inputs = inputs
+                st.session_state.run += 1
+                st.session_state.enriched = None
 
             except Exception as e:
                 st.error(f"❌ Error processing data: {str(e)}")
                 st.stop()
 
 # Display results
-if st.session_state.processed and st.session_state.result_df is not None:
+analysis = st.session_state.analysis
+if analysis is not None and st.session_state.inputs == inputs:
     st.markdown("---")
     st.header("📈 Processing Results")
+    statistics = st.container()
 
-    stats = st.session_state.stats
-    result_df = st.session_state.result_df
+    # Ambiguous pairs: decisions are applied immediately
+    pairs = analysis['pairs']
+    if len(pairs) > 0:
+        st.markdown("---")
+        st.subheader("🔍 Manual Review")
+        st.markdown(
+            f"Choose **{SAME}** to exclude the article as a duplicate or **{DIFFERENT}** to keep it as new. "
+            "An article with several pairs is new only if every pair is different."
+        )
+        pairs = st.data_editor(
+            pairs,
+            key=f"decisions_{st.session_state.run}",
+            column_config={'Decision': st.column_config.SelectboxColumn(options=['', SAME, DIFFERENT], width='medium')},
+            disabled=[column for column in pairs.columns if column != 'Decision'],
+            hide_index=True,
+            use_container_width=True
+        )
+    decisions = pairs['Decision'].fillna('').tolist()
+    result_df, stats, report_df = build_results(analysis, decisions)
 
     # Statistics in columns
-    col1, col2, col3, col4 = st.columns(4)
+    with statistics:
+        col1, col2, col3, col4, col5 = st.columns(5)
 
-    with col1:
-        st.metric("Source Articles (Scopus)", stats['original_scopus_count'])
-        if stats.get('after_year_filter_scopus', 0) != stats['original_scopus_count']:
-            st.caption(f"After year filter: {stats['after_year_filter_scopus']}")
+        with col1:
+            st.metric("Source Articles (Scopus)", stats['original_scopus_count'])
+            if stats['after_year_filter_scopus'] != stats['original_scopus_count']:
+                st.caption(f"After year filter: {stats['after_year_filter_scopus']}")
 
-    with col2:
-        st.metric("New Articles Found", stats['new_articles'])
-        st.caption(f"Duplicates: {stats['duplicates_found']}")
+        with col2:
+            st.metric("Articles with Affiliated Authors", stats['affiliated_articles'])
+            if stats['no_affiliated_authors'] > 0:
+                st.caption(f"Without affiliated authors: {stats['no_affiliated_authors']}")
 
-    with col3:
-        st.metric("Articles with Affiliated Authors", stats['affiliated_articles'])
-        if stats['no_affiliated_authors'] > 0:
-            st.caption(f"Without affiliated authors: {stats['no_affiliated_authors']}")
+        with col3:
+            st.metric("Duplicates", stats['duplicates_united'] + stats['duplicates_scopus'])
+            st.caption(f"In United: {stats['duplicates_united']}, repeated in Scopus: {stats['duplicates_scopus']}")
 
-    with col4:
-        st.metric("Require Review", stats['highlighted_depts'])
-        st.caption("Department not found")
+        with col4:
+            st.metric("Need a Decision", stats['needs_review'])
+            st.caption("Not in the Excel file until decided")
 
-    # Additional statistics
-    if stats.get('excluded_by_title', 0) > 0:
-        st.info(f"📌 Excluded by Title: {stats['excluded_by_title']} articles")
+        with col5:
+            st.metric("New Articles Found", stats['new_articles'])
+            st.caption(f"Department not found: {stats['highlighted_depts']}")
+
+        # Additional statistics
+        if stats['excluded_by_title'] > 0:
+            st.info(f"📌 Excluded by Title: {stats['excluded_by_title']} articles")
+        if stats['similar_but_new'] > 0:
+            st.info(
+                f"📌 New articles with a title similar to another one but a different DOI or EID: "
+                f"{stats['similar_but_new']}. See the Reason column in the report"
+            )
+
+        excluded_df = report_df[~report_df['Status'].isin(['New', 'Needs review'])]
+        with st.expander(f"🚫 Excluded articles and reasons ({len(excluded_df)})"):
+            st.dataframe(excluded_df, hide_index=True, use_container_width=True)
 
     st.markdown("---")
 
@@ -274,24 +325,20 @@ if st.session_state.processed and st.session_state.result_df is not None:
 
     output_filename = f"new_articles_{year_str}_{current_date}.xlsx"
 
-    # Create Excel file in memory
-    output_buffer = io.BytesIO()
+    if stats['needs_review'] > 0:
+        st.warning(
+            f"⚠️ {stats['needs_review']} articles need a decision in Manual Review. "
+            "They are not in the Excel file, the report lists them"
+        )
 
-    # Use our export function
-    temp_path = f"temp_{output_filename}"
-    success = export_to_excel_with_highlighting(
-        result_df,
-        temp_path,
-        highlight_color=HIGHLIGHT_COLOR_MULTIPLE_DEPTS
-    )
-
-    if success:
-        # Read file and load to buffer
-        with open(temp_path, 'rb') as f:
-            output_buffer.write(f.read())
-
-        # Remove temporary file
-        os.remove(temp_path)
+    if len(result_df) > 0:
+        # Create Excel file in memory
+        output_buffer = io.BytesIO()
+        export_to_excel_with_highlighting(
+            result_df,
+            output_buffer,
+            highlight_color=HIGHLIGHT_COLOR_MULTIPLE_DEPTS
+        )
 
         # Download button
         st.download_button(
@@ -299,16 +346,55 @@ if st.session_state.processed and st.session_state.result_df is not None:
             type="primary",
             data=output_buffer.getvalue(),
             file_name=output_filename,
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            mime=XLSX_MIME,
             use_container_width=True
         )
 
         st.success("✅ File ready for download!")
         st.info("💡 Yellow highlighted cells in 'Departament' column require manual review")
     else:
-        st.error("❌ Error creating Excel file")
+        st.info("ℹ️ No new articles to add to United, so there is no Excel file. The report explains every article")
+
+    st.download_button(
+        label="📋 Download Report",
+        data=export_report(report_df, pairs, stats),
+        file_name=f"report_{year_str}_{current_date}.xlsx",
+        mime=XLSX_MIME,
+        use_container_width=True
+    )
+
+    # Copy of United with identifiers
+    st.markdown("---")
+    st.subheader("🔗 United with DOI and EID")
+    st.markdown(
+        "Fills empty DOI and EID in a copy of your United file for confident matches and pairs marked as "
+        f"**{SAME}**. Uses the whole Scopus file regardless of filters. The original file is not changed."
+    )
+    if st.button("Prepare United Copy", use_container_width=True):
+        with st.spinner("⚙️ Filling DOI and EID..."):
+            st.session_state.enriched = (
+                decisions,
+                *enrich_united(united_file.getvalue(), united_file.name, united_sheet_name, analysis, decisions)
+            )
+
+    if st.session_state.enriched and st.session_state.enriched[0] == decisions:
+        _, united_copy, filled = st.session_state.enriched
+        name, extension = os.path.splitext(united_file.name)
+        st.success(f"✅ Filled: DOI {filled['DOI']}, EID {filled['EID']}")
+        if filled['skipped'] > 0:
+            st.warning(f"⚠️ {filled['skipped']} cells already contain other text and were left unchanged")
+        st.download_button(
+            label="📥 Download United Copy",
+            data=united_copy,
+            file_name=f"{name}_with_DOI_EID{extension}",
+            mime="text/csv" if extension.lower() == '.csv' else XLSX_MIME,
+            use_container_width=True
+        )
 
 else:
+    if analysis is not None:
+        st.warning("⚠️ Files or settings have changed. Click 'Process Data' to get a new result")
+
     # Instructions if not yet processed
     st.info("👈 Upload files and configure settings in the sidebar, then click 'Process Data'")
 
@@ -323,11 +409,13 @@ else:
        - Affiliation exclusion keywords (optional - to filter out specific affiliations)
        - Year filter (optional)
        - Title exclusion keywords (Correction, Erratum, etc.)
-       - Fuzzy Matching threshold (95%+ recommended)
+       - Fuzzy Matching threshold (which similar titles to review manually)
 
     3. **Click 'Process Data'**
 
-    4. **Download results** in Excel format
+    4. **Decide on ambiguous pairs** in Manual Review
+
+    5. **Download results** in Excel format, the report and a United copy with DOI and EID
 
     **Output:**
     - New articles (not found in United database)
