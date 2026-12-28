@@ -78,6 +78,7 @@ The application produces an Excel file with:
 - Only articles with affiliated authors
 - Automatic department extraction from affiliation data
 - Yellow highlighting for articles where department could not be extracted
+- `DOI` and `EID` after `Quartil` (columns S and T), left blank when unavailable in Scopus
 
 ## Tech Stack
 

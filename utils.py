@@ -319,6 +319,8 @@ def process_scopus_data(df_source, df_existing, df_dept_mapping,
             'Data': '',
             'Amount': '',
             'Quartil': '',
+            'DOI': row.get('DOI', ''),
+            'EID': row.get('EID', ''),
             '_highlight': needs_highlight,
             '_highlight_reason': highlight_reason
         }
