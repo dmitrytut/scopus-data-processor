@@ -220,6 +220,20 @@ class ExportTest(unittest.TestCase):
         self.assertEqual((book['Articles'].max_row, book['Pairs'].max_row), (2, 2))
 
 
+    def test_imported_text_is_never_a_formula(self):
+        source = [
+            article(0, Title='=1+1', **{'Source title': '#N/A'}),
+            article(1, Title='=2+2', **{'Source title': 'Elsewhere'}),
+            article(2, Year=2020, Title='=3+3'),
+        ]
+        analysis, result, stats, report = process(source, [united_row(1, Title='=2+2')], year=2025)
+        buffer = io.BytesIO()
+        export_to_excel_with_highlighting(result, buffer)
+        books = [buffer, io.BytesIO(export_report(report, analysis['pairs'], stats))]
+        cells = [cell for book in books for sheet in openpyxl.load_workbook(book) for row in sheet for cell in row]
+        texts = {cell.value: cell.data_type for cell in cells if str(cell.value)[:1] in '=#'}
+        self.assertEqual(texts, {'=1+1': 's', '=2+2': 's', '=3+3': 's', '#N/A': 's'})
+
 
 class ReadTableTest(unittest.TestCase):
     def test_csv_from_scopus_and_from_excel(self):
@@ -251,6 +265,12 @@ class ReadTableTest(unittest.TestCase):
     def test_problems_are_named(self):
         with self.assertRaisesRegex(ValueError, 'DOI'):
             read_table(upload('a.csv', b'Title,Year,DOI,doi\nx,2025,,\n'), ['Title', 'Year'])
+        for name in ('DOI', 'EID'):
+            with self.assertRaisesRegex(ValueError, name):
+                read_table(upload('a.csv', f'Title,Year,{name},{name}\nx,2025,,\n'.encode()), ['Title', 'Year'])
+            book, _ = united_file([], UNITED_HEADERS + [name, name])
+            with self.assertRaisesRegex(ValueError, name):
+                read_table(upload('a.xlsx', saved(book)), ['Title', 'Year'], 'Last')
         with self.assertRaisesRegex(ValueError, 'Title'):
             read_table(upload('a.csv', b'Name,Year\nx,2025\n'), ['Title', 'Year'])
         with self.assertRaisesRegex(ValueError, 'UTF-8'):
@@ -334,6 +354,15 @@ class EnrichTest(unittest.TestCase):
         book, sheet = united_file([united_row(0, **{'Art. No.': 1})], headers)
         sheet['S2'] = '10.1000/Test.0'
         self.assertEqual(self.enrich(saved(book), [article(0, **{'Art. No.': 2})])[1]['EID'], 0)
+
+    def test_formulas_stay_and_filled_cells_are_text(self):
+        book, sheet = united_file([united_row(0)])
+        sheet['Q2'] = '=1+1'
+        doi = '=HYPERLINK("https://doi.org/10.1000/Test.0")'
+        data, _ = self.enrich(saved(book), [article(0, DOI=doi)])
+        last = openpyxl.load_workbook(io.BytesIO(data))['Last']
+        self.assertEqual((last['Q2'].value, last['Q2'].data_type), ('=1+1', 'f'))
+        self.assertEqual((last['S2'].value, last['S2'].data_type), ('10.1000/Test.0', 's'))
 
     def test_two_scopus_records_for_one_row(self):
         book, _ = united_file([united_row(0)])

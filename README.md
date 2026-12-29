@@ -98,7 +98,7 @@ Year filters apply only to Scopus articles. Each article is compared with the wh
 
 ## File Requirements
 
-CSV files must be in UTF-8 and may be separated by commas, semicolons or tabs. The old .xls format is not supported.
+CSV files must be in UTF-8 and may be separated by commas, semicolons or tabs. The old .xls format is not supported. A file may have only one DOI and one EID column.
 
 ### Scopus Export File
 - **Format:** Excel (.xlsx) or CSV

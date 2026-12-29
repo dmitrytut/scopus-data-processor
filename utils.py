@@ -58,6 +58,7 @@ def read_table(file, required, sheet_name=0):
     - sheet_name: лист Excel
     """
     data = file.getvalue()
+    # Заголовки читаются отдельно: pandas переименовывает второй DOI в DOI.1
     if file.name.lower().endswith('.csv'):
         text, delimiter = _decode_csv(data)
         text = ILLEGAL_CHARACTERS_RE.sub(' ', text)  # Excel не принимает управляющие символы
@@ -66,8 +67,15 @@ def read_table(file, required, sheet_name=0):
         df = pd.read_csv(io.StringIO(text), sep=delimiter, dtype=str, keep_default_na=False, na_values=[''],
                          skip_blank_lines=False, index_col=False)
         df = df.apply(lambda column: column.map(_csv_value))
+        header = next(csv.reader(io.StringIO(text, newline=''), delimiter=delimiter))
     else:
         df = pd.read_excel(io.BytesIO(data), sheet_name=sheet_name)
+        header = pd.read_excel(io.BytesIO(data), sheet_name=sheet_name, header=None, nrows=1).iloc[0]
+
+    names = [str(name).strip().upper() for name in header]
+    for name in IDENTIFIERS:
+        if names.count(name) > 1:
+            raise ValueError(f'{file.name}: more than one {name} column')
 
     df = df.rename(columns={
         name: str(name).strip().upper() for name in df.columns if str(name).strip().upper() in IDENTIFIERS
@@ -75,8 +83,6 @@ def read_table(file, required, sheet_name=0):
     missing = [name for name in required if name not in df.columns]
     if missing:
         raise ValueError(f"{file.name}: missing columns {', '.join(missing)}. Check the file and the sheet name")
-    if df.columns.duplicated().any():
-        raise ValueError(f'{file.name}: more than one DOI or EID column')
     return df
 
 
@@ -408,6 +414,14 @@ def build_results(analysis, decisions=None):
     return df_result, stats, df_report
 
 
+def _write_sheet(writer, df, sheet_name='Sheet1'):
+    df.to_excel(writer, sheet_name=sheet_name, index=False)
+    for row in writer.sheets[sheet_name].iter_rows(min_row=2):
+        for cell in row:
+            if isinstance(cell.value, str):
+                cell.data_type = 's'  # текст вида "=1+1" не должен стать формулой
+
+
 def export_to_excel_with_highlighting(df, output, highlight_color='FFFF00'):
     """
     Экспортирует DataFrame в Excel с желтой подсветкой проблемных ячеек.
@@ -419,7 +433,7 @@ def export_to_excel_with_highlighting(df, output, highlight_color='FFFF00'):
     """
     yellow_fill = PatternFill(start_color=highlight_color, end_color=highlight_color, fill_type='solid')
     with pd.ExcelWriter(output, engine='openpyxl') as writer:
-        df.drop(columns=['_highlight', '_highlight_reason']).to_excel(writer, index=False)
+        _write_sheet(writer, df.drop(columns=['_highlight', '_highlight_reason']))
         for excel_row, highlight in enumerate(df['_highlight'], 2):
             if highlight:
                 # Колонка Departament
@@ -432,9 +446,9 @@ def export_report(df_report, df_pairs, stats):
     """
     buffer = io.BytesIO()
     with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
-        pd.DataFrame(list(stats.items()), columns=['Metric', 'Value']).to_excel(writer, sheet_name='Summary', index=False)
-        df_report.to_excel(writer, sheet_name='Articles', index=False)
-        df_pairs.to_excel(writer, sheet_name='Pairs', index=False)
+        _write_sheet(writer, pd.DataFrame(list(stats.items()), columns=['Metric', 'Value']), 'Summary')
+        _write_sheet(writer, df_report, 'Articles')
+        _write_sheet(writer, df_pairs, 'Pairs')
     return buffer.getvalue()
 
 
