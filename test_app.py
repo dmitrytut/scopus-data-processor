@@ -7,10 +7,12 @@ import unittest
 from datetime import datetime
 from unittest import mock
 
+import openpyxl
 import pandas as pd
 from streamlit.testing.v1 import AppTest
 
 from test_utils import article, united_row
+from utils import DIFFERENT, SAME
 
 
 def upload(name, rows):
@@ -28,11 +30,14 @@ class AppScenarioTest(unittest.TestCase):
             'Scopus Export File': upload('scopus.xlsx', [{**row, 'Year': year} for row in source]),
             'United Database File': upload('united.xlsx', [{**row, 'Year': year} for row in united]),
         }
-        patcher = mock.patch('streamlit.file_uploader', side_effect=lambda label, **_: files[label])
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.replace('file_uploader', lambda label, **_: files[label])
         app = AppTest.from_file('app.py', default_timeout=30).run()
         return self.click(app, 'Process Data'), files
+
+    def replace(self, name, function):
+        patcher = mock.patch(f'streamlit.{name}', side_effect=function)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def click(self, app, label):
         next(button for button in app.button if label in button.label).click().run()
@@ -57,6 +62,49 @@ class AppScenarioTest(unittest.TestCase):
         files['United Database File'].file_id = 'another upload'
         app.run()
         self.assertEqual(self.metrics(app), {})
+
+    def test_every_setting_hides_the_old_result(self):
+        app, _ = self.start([article(0)], [united_row(0)])
+        for widget, value in [
+            (lambda: app.text_input[0], 'First'),
+            (lambda: app.text_area[0], 'Other'),
+            (lambda: app.text_area[1], 'Other'),
+            (lambda: app.text_area[2], 'Other'),
+            (lambda: app.multiselect[0], [2020]),
+        ]:
+            old = widget().value
+            widget().set_value(value).run()
+            self.assertEqual(self.metrics(app), {})
+            widget().set_value(old).run()
+            self.assertNotEqual(self.metrics(app), {})
+
+    def test_decisions_reach_the_files(self):
+        downloads, keys, decision = {}, [], [SAME]
+        self.replace('download_button', lambda label, data, file_name, **_: downloads.update({label[2:]: (file_name, data)}))
+
+        def edit(pairs, key, **_):
+            keys.append(key)
+            return pairs.assign(Decision=decision[0])
+        self.replace('data_editor', edit)
+
+        app, _ = self.start([article(0)], [united_row(0, **{'Source title': 'Elsewhere'})])
+        self.assertEqual(self.metrics(app)['New Articles Found'], '0')
+        self.assertNotIn('Download Excel with Results', downloads)
+        self.click(app, 'Prepare United Copy')
+        name, data = downloads.pop('Download United Copy')
+        self.assertEqual(name, 'united_with_DOI_EID.xlsx')
+        self.assertIn('10.1000/Test.0', [cell.value for cell in openpyxl.load_workbook(io.BytesIO(data))['Last'][2]])
+
+        decision[0] = DIFFERENT
+        app.run()
+        self.assertEqual(self.metrics(app)['New Articles Found'], '1')
+        self.assertNotIn('Download United Copy', downloads)  # копия собрана с другим решением
+        name, data = downloads['Download Excel with Results']
+        self.assertRegex(name, rf'^new_articles_{datetime.now().year}_[\d-]+_[\d-]+\.xlsx$')
+        self.assertEqual(openpyxl.load_workbook(io.BytesIO(data)).active['S2'].value, '10.1000/Test.0')
+
+        self.click(app, 'Process Data')
+        self.assertEqual(len(set(keys)), 2)  # решения не переходят в новый запуск
 
     def test_no_new_articles_is_not_an_error(self):
         app, _ = self.start([article(0)], [united_row(0)])

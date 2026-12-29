@@ -74,6 +74,9 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(verdict(source, {'Title': 'Editorial', 'Volume': 33}), 'review')
         self.assertEqual(verdict(source, {'Title': 'Editorial', 'Volume': 33, 'Issue': 3}), 'same')
         self.assertEqual(verdict(source, {'Title': 'Editorial', 'Art. No.': '101'}), 'same')
+        # Многие номера начинаются с редакционной статьи на странице 1
+        first_page = {'Title': 'Editorial', 'Page start': 1}
+        self.assertEqual(verdict({**source, **first_page}, first_page), 'review')
 
     def test_placeholders_are_not_identifiers(self):
         self.assertEqual(verdict({'DOI': '10.1000/a'}, {'DOI': '-', 'EID': 'n/a'}), 'same')
@@ -126,6 +129,11 @@ class MatchTest(unittest.TestCase):
         source = records({'DOI': '10.1000/a'}, {'DOI': '10.1000/b'})
         result = match_united(source, records({}), 90)
         self.assertEqual([[m['verdict'] for m in matches] for matches in result], [['review'], ['review']])
+
+    def test_identifier_match_survives_a_rival_title_match(self):
+        source = records({'DOI': '10.1000/a', 'EID': '2-s2.0-1'}, {'EID': '2-s2.0-2'})
+        result = match_united(source, records({'DOI': '10.1000/a'}), 90)
+        self.assertEqual([[m['verdict'] for m in matches] for matches in result], [['same'], ['review']])
 
     def test_repeated_scopus_row_is_not_ambiguous(self):
         result = match_united(records({'DOI': '10.1000/a'}, {'DOI': '10.1000/a'}), records({}), 90)

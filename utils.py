@@ -8,6 +8,7 @@ import re
 
 import openpyxl
 import pandas as pd
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import PatternFill
 
 from matching import IDENTIFIERS, make_records, match_united, match_within, normalize_title
@@ -59,9 +60,11 @@ def read_table(file, required, sheet_name=0):
     data = file.getvalue()
     if file.name.lower().endswith('.csv'):
         text, delimiter = _decode_csv(data)
-        # Пустые строки сохраняются, чтобы номера строк совпадали с файлом
+        text = ILLEGAL_CHARACTERS_RE.sub(' ', text)  # Excel не принимает управляющие символы
+        # Пустые строки сохраняются, чтобы номера строк совпадали с файлом.
+        # Без index_col=False лишний разделитель в конце строк сдвигает столбцы
         df = pd.read_csv(io.StringIO(text), sep=delimiter, dtype=str, keep_default_na=False, na_values=[''],
-                         skip_blank_lines=False)
+                         skip_blank_lines=False, index_col=False)
         df = df.apply(lambda column: column.map(_csv_value))
     else:
         df = pd.read_excel(io.BytesIO(data), sheet_name=sheet_name)
@@ -72,6 +75,8 @@ def read_table(file, required, sheet_name=0):
     missing = [name for name in required if name not in df.columns]
     if missing:
         raise ValueError(f"{file.name}: missing columns {', '.join(missing)}. Check the file and the sheet name")
+    if df.columns.duplicated().any():
+        raise ValueError(f'{file.name}: more than one DOI or EID column')
     return df
 
 

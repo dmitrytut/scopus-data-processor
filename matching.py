@@ -106,8 +106,9 @@ def _title_doubts(a, b):
         doubts.append('authors not confirmed')
     if len(a['title'].split()) <= SHORT_TITLE_WORDS:
         place = _shared(a, b, LOCATORS)
-        if not ('Page start' in place or 'Art. No.' in place or {'Volume', 'Issue'} <= set(place)):
-            doubts.append('short title, issue or page not confirmed')
+        # Страница не доказательство: многие номера начинаются с редакционной статьи на странице 1
+        if 'Art. No.' not in place and not {'Volume', 'Issue'} <= set(place):
+            doubts.append('short title, issue or article number not confirmed')
     return doubts
 
 
@@ -118,7 +119,6 @@ def compare(a, b, threshold):
     Возвращает None, если записи не похожи, иначе dict:
     - verdict: 'same' - одна публикация, 'review' - решает человек, 'different' - похожи, но разные
     - reason: причина для отчёта
-    - similarity: сходство названий, 0-100
     - by_id: совпал ли DOI или EID
     """
     similarity = fuzz.ratio(a['title'], b['title']) if a['title'] and b['title'] else 0
@@ -150,7 +150,6 @@ def compare(a, b, threshold):
     return {
         'verdict': verdict,
         'reason': ', '.join([fact, *doubts]),
-        'similarity': similarity,
         'by_id': bool(shared_ids),
     }
 

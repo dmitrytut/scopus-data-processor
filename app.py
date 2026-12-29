@@ -372,10 +372,14 @@ if analysis is not None and st.session_state.inputs == inputs:
     )
     if st.button("Prepare United Copy", use_container_width=True):
         with st.spinner("⚙️ Filling DOI and EID..."):
-            st.session_state.enriched = (
-                decisions,
-                *enrich_united(united_file.getvalue(), united_file.name, united_sheet_name, analysis, decisions)
-            )
+            try:
+                st.session_state.enriched = (
+                    decisions,
+                    *enrich_united(united_file.getvalue(), united_file.name, united_sheet_name, analysis, decisions)
+                )
+            except Exception as e:
+                st.error(f"❌ Error preparing United copy: {str(e)}")
+                st.stop()
 
     if st.session_state.enriched and st.session_state.enriched[0] == decisions:
         _, united_copy, filled = st.session_state.enriched

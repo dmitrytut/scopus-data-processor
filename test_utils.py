@@ -144,6 +144,31 @@ class ProcessTest(unittest.TestCase):
                 self.assertEqual(report['Status'].tolist(), [status])
                 self.assertEqual((len(result), stats['new_articles']), (exported, exported))
 
+    def test_decisions_stay_with_their_pairs(self):
+        title = 'Special issue on numerical modeling and control, Part'
+        source = [
+            article(0, Title=f'{title} I'),
+            article(1, Title=f'{title} II', DOI=None, EID=None),
+        ]
+        # Строка 2 непохожа, 3 похожа, но с другим DOI, 4 требует решения
+        united = pd.DataFrame([
+            united_row(5),
+            {**united_row(0, Title=f'{title} III'), 'DOI': '10.1000/other'},
+            united_row(0, Title=f'{title} IIII'),
+        ])
+        pairs = process(source, united)[0]['pairs']
+        self.assertEqual(pairs[['Scopus row', 'Matched in', 'Matched row']].values.tolist(),
+                         [[2, 'United', 4], [3, 'United', 3], [3, 'United', 4], [3, 'Scopus', 2]])
+        analysis, _, _, report = process(source, united, [DIFFERENT, DIFFERENT, DIFFERENT, SAME])
+        self.assertEqual(report['Status'].tolist(), ['New', 'Duplicate'])
+        self.assertEqual(report.loc[1, ['Matched in', 'Matched row']].tolist(), ['Scopus', '2'])
+        self.assertEqual(process(source, united, [DIFFERENT, SAME, DIFFERENT, DIFFERENT])[3]['Status'][1], 'Duplicate')
+        data, _ = united_file([united_row(5)])
+        self.assertEqual(
+            enrich_united(saved(data), 'u.xlsx', 'Last', analysis, ['', '', '', SAME])[1],
+            {'DOI': 0, 'EID': 0, 'skipped': 0}
+        )
+
     def test_similar_title_with_another_doi_is_new_and_noted(self):
         source = [article(0, Title=f'Special issue on numerical modeling and control, Part {part}', DOI=f'10.1000/{part}',
                           EID=f'2-s2.0-{len(part)}') for part in ('I', 'II')]
@@ -197,7 +222,17 @@ class ReadTableTest(unittest.TestCase):
                     self.assertEqual(df['Authors.1'][0], 'B')
                     self.assertEqual(df['DOI'][0], '10.1000/a')
 
+    def test_extra_delimiter_does_not_shift_columns(self):
+        df = read_table(upload('a.csv', b'Authors;Title;Year\nA;First;2025;\nB;Second;2025;\n'), ['Title', 'Year'])
+        self.assertEqual(df['Title'].tolist(), ['First', 'Second'])
+
+    def test_control_characters_do_not_break_export(self):
+        df = read_table(upload('a.csv', b'Title,Year\nBroken\x0btitle,2025\n'), ['Title', 'Year'])
+        self.assertEqual(df['Title'][0], 'Broken title')
+
     def test_problems_are_named(self):
+        with self.assertRaisesRegex(ValueError, 'DOI'):
+            read_table(upload('a.csv', b'Title,Year,DOI,doi\nx,2025,,\n'), ['Title', 'Year'])
         with self.assertRaisesRegex(ValueError, 'Title'):
             read_table(upload('a.csv', b'Name,Year\nx,2025\n'), ['Title', 'Year'])
         with self.assertRaisesRegex(ValueError, 'UTF-8'):

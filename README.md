@@ -66,24 +66,25 @@ A web application for processing Scopus export data for the given Affiliation. A
    - Report: statistics, status and reason for every Scopus article, reviewed pairs with your decisions
    - "Prepare United Copy": your United file with DOI and EID filled in
 
-Undecided articles are **not** in the Excel file. The app shows how many are left. Decisions are kept only until you process again or close the page.
+Undecided articles are **not** in the Excel file. The app shows how many are left. Decisions are kept only until you change files or settings, process again or close the page. The report keeps a copy.
 
 ## How Duplicates Are Found
 
-Year filters apply only to Scopus articles. Each article is compared with the whole United file and with the rest of the Scopus file.
+Year filters apply only to Scopus articles. Each article is compared with the whole United file and with the other Scopus articles that passed the year, title and affiliation filters.
 
 | Match | Result |
 |---|---|
 | Same DOI or EID | Duplicate |
 | Same title, authors and journal, years at most 1 apart | Duplicate |
 | Same DOI or EID, but the other identifier or the title differs | Manual review |
-| Same title, but different DOI/EID, volume, issue or page, or authors or journal not confirmed | Manual review |
+| Same title, but different DOI/EID, volume, issue, page or article number, years more than 1 apart, or authors or journal not confirmed | Manual review |
+| Several Scopus records with different DOI/EID match one United row by title | Manual review |
 | Similar title (above the threshold), years at most 1 apart, no DOI/EID to compare | Manual review |
 | Similar title, different DOI/EID | New article, noted in the report |
 
 - Titles are compared without case, punctuation and spacing.
 - Authors are confirmed when at least half of them match by Scopus author ID or surname.
-- Short titles such as "Editorial" also need the same page, article number, or volume and issue.
+- Short titles (up to 5 words, such as "Editorial") also need the same article number, or the same volume and issue.
 - Similar titles with different DOI/EID still go to manual review if authors, journal and page or article number match.
 
 ## United Enrichment
@@ -91,6 +92,7 @@ Year filters apply only to Scopus articles. Each article is compared with the wh
 - The original file is never changed. Only empty DOI and EID cells are filled, using the whole Scopus file regardless of filters.
 - New `DOI` and `EID` columns are added right after the last header, S and T in the standard United sheet, so rows from the results file can be pasted as is.
 - Cells that already contain other text are left unchanged and counted in a warning.
+- If a publication is entered in United twice, both rows get the same DOI and EID. The report lists both row numbers.
 - Sheets, filters, hidden rows, cell formatting and formulas are kept. Printer settings and other data Excel stores outside the sheets may not be. Excel recalculates formulas when it opens the copy.
 
 ## File Requirements
