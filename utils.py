@@ -11,7 +11,7 @@ import pandas as pd
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import PatternFill
 
-from matching import IDENTIFIERS, make_records, match_united, match_within, normalize_title
+from matching import IDENTIFIERS, find_identifier, make_records, match_articles, normalize_title
 
 # Решения человека по спорной паре; пустая строка - решения нет
 SAME = 'Same publication'
@@ -227,10 +227,10 @@ def process_scopus_data(df_source, df_existing, threshold=90, year=None, title_e
     Возвращает dict для build_results и enrich_united:
     - source, existing: исходные таблицы
     - source_records, existing_records: записи для сравнения
-    - united_matches: совпадения с United для каждой строки Scopus
+    - found: [(где найдено, совпадение)] для каждой строки Scopus без учёта фильтров
     - excluded: {строка: статус} для отсеянных фильтрами
     - authors: {строка: результат extract_affiliation_authors}
-    - matches: {строка: [(где найдено, совпадение)]}
+    - matches: то же для статей, прошедших фильтры: {строка: [(где найдено, совпадение)]}
     - pairs: DataFrame со спорными парами
     """
     df_source = df_source.reset_index(drop=True)
@@ -240,7 +240,7 @@ def process_scopus_data(df_source, df_existing, threshold=90, year=None, title_e
 
     source_records = make_records(df_source)
     existing_records = make_records(df_existing)
-    united_matches = match_united(source_records, existing_records, threshold)
+    found = match_articles(source_records, existing_records, threshold)
 
     excluded, authors = {}, {}
     for row, article in df_source.iterrows():
@@ -260,14 +260,16 @@ def process_scopus_data(df_source, df_existing, threshold=90, year=None, title_e
                 excluded[row] = 'No affiliated authors'
 
     kept = [row for row in df_source.index if row not in excluded]
-    known = [row for row in kept if any(match['verdict'] == 'same' for match in united_matches[row])]
-    known_rows = set(known)
-    within = match_within(source_records, known, [row for row in kept if row not in known_rows], threshold)
+    # Повтор внутри Scopus ищется среди найденных в United и предыдущих строк, чтобы одна из копий осталась
+    known = {row for row in kept if any(where == 'United' and match['verdict'] == 'same' for where, match in found[row])}
+    order = {row: position for position, row in enumerate(sorted(kept, key=lambda row: row not in known))}
 
     matches, pairs = {}, []
     for row in kept:
-        matches[row] = [('United', match) for match in united_matches[row]]
-        matches[row] += [('Scopus', match) for match in within.get(row, [])]
+        matches[row] = [
+            (where, match) for where, match in found[row]
+            if where == 'United' or (row not in known and order.get(match['row'], len(order)) < order[row])
+        ]
         if any(match['verdict'] == 'same' for _, match in matches[row]):
             continue
         for matched_in, match in matches[row]:
@@ -280,7 +282,7 @@ def process_scopus_data(df_source, df_existing, threshold=90, year=None, title_e
         'existing': df_existing,
         'source_records': source_records,
         'existing_records': existing_records,
-        'united_matches': united_matches,
+        'found': found,
         'excluded': excluded,
         'authors': authors,
         'matches': matches,
@@ -441,9 +443,9 @@ def _identifiers_to_fill(analysis, decisions):
     Возвращает {строка United: {'DOI': ..., 'EID': ...}} для уверенных и подтверждённых человеком пар.
     """
     claims = {}
-    for row, matches in enumerate(analysis['united_matches']):
-        for match in matches:
-            if match['verdict'] == 'same':
+    for row, matches in enumerate(analysis['found']):
+        for where, match in matches:
+            if where == 'United' and match['verdict'] == 'same':
                 claims.setdefault(match['row'], []).append(row)
     pairs = analysis['pairs']
     for source_row, matched_in, matched_row, decision in zip(
@@ -452,16 +454,21 @@ def _identifiers_to_fill(analysis, decisions):
         if matched_in == 'United' and decision == SAME:
             claims.setdefault(matched_row - 2, []).append(source_row - 2)
 
+    united_rows = {}
+    for united_row, source_rows in claims.items():
+        for row in source_rows:
+            united_rows.setdefault(row, []).append(united_row)
+
     result = {}
     for united_row, source_rows in claims.items():
-        records = [analysis['source_records'][row] for row in source_rows]
-        known = [*records, analysis['existing_records'][united_row]]
-        # Идентификаторы разных публикаций в одной строке не смешиваем
+        # Идентификаторы разных публикаций не смешиваем: сверяем и другие строки United тех же записей Scopus
+        known = [analysis['source_records'][row] for row in source_rows]
+        known += [analysis['existing_records'][other] for row in source_rows for other in united_rows[row]]
         if any(len({record[name] for record in known} - {''}) > 1 for name in IDENTIFIERS):
             continue
         result[united_row] = {
-            name: str(analysis['source'][name][row]).strip()
-            for name in IDENTIFIERS for row, record in zip(source_rows, records) if record[name]
+            name: find_identifier(name, analysis['source'][name][row])
+            for name in IDENTIFIERS for row in source_rows if analysis['source_records'][row][name]
         }
     return result
 

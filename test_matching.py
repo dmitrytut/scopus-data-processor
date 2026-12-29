@@ -1,11 +1,12 @@
 """
 Тесты правил сопоставления. Запуск: python -m unittest
 """
+import itertools
 import unittest
 
 import pandas as pd
 
-from matching import compare, make_records, match_united, match_within
+from matching import compare, make_records, match_articles
 
 BASE = {
     'Title': 'Heat transfer in layered porous media under load',
@@ -20,6 +21,12 @@ PART_2 = 'Editorial: Special Issue on Application of Fractional Calculus: Mathem
 
 def records(*rows):
     return make_records(pd.DataFrame([{**BASE, **row} for row in rows]))
+
+
+def verdicts(source, united=()):
+    """Для каждой записи Scopus: [(где найдено, строка, вердикт)]."""
+    return [[(where, match['row'], match['verdict']) for where, match in matches]
+            for matches in match_articles(source, list(united), 90)]
 
 
 def verdict(a, b, threshold=90):
@@ -37,6 +44,22 @@ class CompareTest(unittest.TestCase):
 
     def test_doi_match_ignores_year_and_journal(self):
         self.assertEqual(verdict({'DOI': '10.1000/a'}, {'DOI': '10.1000/a', 'Year': 2020, 'Source title': 'J. Heat'}), 'same')
+
+    def test_same_doi_with_contradicting_metadata(self):
+        source = {'Title': PART_2, 'DOI': '10.1000/a', 'Volume': 33, 'Issue': 3, 'Art. No.': 102}
+        united = {'Title': PART_1, 'DOI': '10.1000/a', 'Volume': 33, 'Issue': 3, 'Art. No.': 102}
+        self.assertEqual(verdict(source, united), 'same')
+        for field, value in [('Art. No.', 101), ('Volume', 32), ('Issue', 2)]:
+            with self.subTest(field=field):
+                self.assertEqual(verdict(source, {**united, field: value}), 'review')
+                self.assertEqual(verdict(source, {**united, field: None}), 'same')
+        strangers = {'Authors': 'Other, C.; Another, D.', 'Author full names': None}
+        self.assertEqual(verdict(source, {**united, **strangers}), 'review')
+        self.assertEqual(verdict(source, {**united, 'Authors': None, 'Author full names': None}), 'same')
+
+    def test_both_identifiers_and_title_outweigh_a_changed_page(self):
+        ids = {'DOI': '10.1000/a', 'EID': '2-s2.0-1'}
+        self.assertEqual(verdict({**ids, 'Page start': 5}, {**ids, 'Page start': 1}), 'same')
 
     def test_contradicting_identifiers(self):
         self.assertEqual(verdict({'DOI': '10.1000/a', 'EID': '2-s2.0-1'}, {'DOI': '10.1000/a', 'EID': '2-s2.0-2'}), 'review')
@@ -114,45 +137,63 @@ class AuthorsTest(unittest.TestCase):
         self.assertEqual(verdict({}, united), 'review')
 
 
+    def test_authors_without_ids_are_counted(self):
+        source = {'Authors': 'Smith, A.; Lee, B.; Chen, C.',
+                  'Author full names': 'Smith, Ann (11111111); Lee, Bo; Chen, Cy'}
+        united = {'Authors': 'Smith, A.; Jones, D.; Ruiz, E.',
+                  'Author full names': 'Smith, Ann (11111111); Jones, Di; Ruiz, Ed'}
+        self.assertEqual(verdict(source, united), 'review')
+        self.assertEqual(verdict(source, source), 'same')
+
+    def test_authors_with_the_same_surname(self):
+        authors = {'Authors': 'Ali, A.; Ali, B.; Ali, C.', 'Author full names': None}
+        self.assertEqual(verdict(authors, authors), 'same')
+        self.assertEqual(verdict(authors, {**authors, 'Authors': 'Ali, A.; Lee, B.; Chen, C.'}), 'review')
+
+
 class MatchTest(unittest.TestCase):
     def test_all_candidates_are_reported_not_only_the_first(self):
-        [matches] = match_united(records({'Title': PART_2}), records({'Title': PART_1}, {'Title': PART_1 + 'I'}, {}), 90)
-        self.assertEqual([(m['row'], m['verdict']) for m in matches], [(0, 'review'), (1, 'review')])
-
-    def test_confirmed_match_wins_over_similar_titles(self):
-        source = records({'Title': PART_2, 'DOI': '10.1000/b'})
-        united = records({'Title': PART_1}, {'Title': PART_2, 'DOI': '10.1000/b'})
-        [matches] = match_united(source, united, 90)
-        self.assertEqual([(m['row'], m['verdict']) for m in matches], [(1, 'same')])
+        united = records({'Title': PART_1}, {'Title': PART_1 + 'I'}, {})
+        self.assertEqual(verdicts(records({'Title': PART_2}), united),
+                         [[('United', 0, 'review'), ('United', 1, 'review')]])
 
     def test_one_united_row_for_two_different_publications(self):
-        source = records({'DOI': '10.1000/a'}, {'DOI': '10.1000/b'})
-        result = match_united(source, records({}), 90)
-        self.assertEqual([[m['verdict'] for m in matches] for matches in result], [['review'], ['review']])
+        result = match_articles(records({'DOI': '10.1000/a'}, {'DOI': '10.1000/b'}), records({}), 90)
+        self.assertEqual([[(where, m['verdict']) for where, m in matches] for matches in result],
+                         [[('United', 'review'), ('Scopus', 'review')]] * 2)
 
     def test_identifier_match_survives_a_rival_title_match(self):
         source = records({'DOI': '10.1000/a', 'EID': '2-s2.0-1'}, {'EID': '2-s2.0-2'})
-        result = match_united(source, records({'DOI': '10.1000/a'}), 90)
-        self.assertEqual([[m['verdict'] for m in matches] for matches in result], [['same'], ['review']])
+        first, second = verdicts(source, records({'DOI': '10.1000/a'}))
+        self.assertIn(('United', 0, 'same'), first)
+        self.assertIn(('United', 0, 'review'), second)
 
-    def test_repeated_scopus_row_is_not_ambiguous(self):
-        result = match_united(records({'DOI': '10.1000/a'}, {'DOI': '10.1000/a'}), records({}), 90)
-        self.assertEqual([[m['verdict'] for m in matches] for matches in result], [['same'], ['same']])
+    def test_one_scopus_row_for_two_contradicting_united_rows(self):
+        united = records({'DOI': '10.1000/a', 'EID': '2-s2.0-1'}, {'EID': '2-s2.0-2'})
+        self.assertEqual(verdicts(records({'DOI': '10.1000/a'}), united),
+                         [[('United', 0, 'same'), ('United', 1, 'review')]])
+        united = records({'Volume': 1}, {'Volume': 2})
+        self.assertEqual(verdicts(records({'EID': '2-s2.0-3'}), united),
+                         [[('United', 0, 'review'), ('United', 1, 'review')]])
 
-    def test_repeat_inside_scopus(self):
+    def test_repeated_united_rows_do_not_contradict(self):
+        self.assertEqual(verdicts(records({'DOI': '10.1000/a'}), records({}, {})),
+                         [[('United', 0, 'same'), ('United', 1, 'same')]])
+
+    def test_united_row_without_identifiers_does_not_bridge_different_publications(self):
+        united = records({'DOI': '10.1000/b'}, {})
+        self.assertEqual(verdicts(records({'DOI': '10.1000/a'}), united),
+                         [[('United', 0, 'review'), ('United', 1, 'review')]])
+
+    def test_scopus_row_without_identifiers_does_not_bridge_different_publications(self):
+        for order in itertools.permutations(['10.1000/a', None, '10.1000/b']):
+            with self.subTest(order=order):
+                for matches in verdicts(records(*({'DOI': doi} for doi in order))):
+                    self.assertEqual({verdict for _, _, verdict in matches}, {'review'})
+
+    def test_repeated_scopus_row(self):
         rows = records({'DOI': '10.1000/a'}, {'DOI': '10.1000/z', 'Title': 'Something else'}, {'DOI': '10.1000/a'})
-        result = match_within(rows, [], [0, 1, 2], 90)
-        self.assertEqual({row: [(m['row'], m['verdict']) for m in found] for row, found in result.items()},
-                         {0: [], 1: [], 2: [(0, 'same')]})
-
-    def test_repeat_of_a_row_already_found_in_united(self):
-        rows = records({'DOI': '10.1000/a', 'Title': None}, {'DOI': '10.1000/a'})
-        self.assertEqual(match_within(rows, [1], [0], 90)[0][0]['row'], 1)
-
-    def test_ambiguity_does_not_hide_other_candidates(self):
-        source = records({'DOI': '10.1000/a'}, {'DOI': '10.1000/b'})
-        united = records({}, {'Source title': 'Annals of Physics'})
-        self.assertEqual([m['row'] for m in match_united(source, united, 90)[0]], [0, 1])
+        self.assertEqual(verdicts(rows), [[('Scopus', 2, 'same')], [], [('Scopus', 0, 'same')]])
 
 
 if __name__ == '__main__':

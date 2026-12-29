@@ -3,6 +3,7 @@
 """
 import csv
 import io
+import itertools
 import unittest
 
 import openpyxl
@@ -112,6 +113,22 @@ class ProcessTest(unittest.TestCase):
         self.assertEqual(stats['duplicates_scopus'], 1)
         self.assertEqual(report.loc[1, ['Status', 'Matched in', 'Matched row']].tolist(), ['Duplicate', 'Scopus', '2'])
 
+    def test_repeat_before_a_row_found_in_united(self):
+        source = [article(0, Title=None), article(0)]
+        _, result, _, report = process(source, [united_row(0)])
+        self.assertEqual(len(result), 0)
+        self.assertEqual(report['Matched in'].tolist(), ['Scopus', 'United'])
+
+    def test_row_without_identifiers_does_not_hide_different_articles(self):
+        for order in itertools.permutations(['10.1000/a', None, '10.1000/b']):
+            with self.subTest(order=order):
+                _, result, stats, _ = process([article(0, DOI=doi, EID=None) for doi in order], [])
+                self.assertEqual((len(result), stats['needs_review'], stats['duplicates_scopus']), (1, 2, 0))
+
+    def test_reason_shows_contradicting_values(self):
+        _, _, _, report = process([article(0)], [united_row(0, Volume=99)])
+        self.assertIn('different Volume (10 / 99)', report['Reason'][0])
+
     def test_repeat_with_another_affiliation_is_not_lost(self):
         foreign = article(0, **{'Authors with affiliations': 'Testov, Adam, Other University, Oslo'})
         _, result, _, _ = process([foreign, article(0)], [])
@@ -201,6 +218,7 @@ class ExportTest(unittest.TestCase):
         book = openpyxl.load_workbook(io.BytesIO(export_report(report, analysis['pairs'].assign(Decision=[SAME]), stats)))
         self.assertEqual(book.sheetnames, ['Summary', 'Articles', 'Pairs'])
         self.assertEqual((book['Articles'].max_row, book['Pairs'].max_row), (2, 2))
+
 
 
 class ReadTableTest(unittest.TestCase):
@@ -298,6 +316,24 @@ class EnrichTest(unittest.TestCase):
         self.assertEqual(self.enrich(saved(book), [article(0)])[1]['DOI'], 0)
         self.assertEqual(self.enrich(saved(book), [article(0)], decisions=[DIFFERENT])[1]['DOI'], 0)
         self.assertEqual(self.enrich(saved(book), [article(0)], decisions=[SAME])[1]['DOI'], 1)
+
+    def test_contradicting_rows_are_not_filled(self):
+        headers = UNITED_HEADERS + ['DOI', 'EID']
+        # Одна запись Scopus и две строки United с разными EID
+        book, sheet = united_file([united_row(0), united_row(0)], headers)
+        sheet['S2'], sheet['T2'], sheet['T3'] = '10.1000/Test.0', '2-s2.0-7', '2-s2.0-8'
+        for decisions in (None, [SAME]):
+            data, stats = self.enrich(saved(book), [article(0, EID=None)], decisions=decisions)
+            self.assertEqual((stats['DOI'], stats['EID']), (0, 0))
+        # Человек отнёс запись к обеим противоречащим строкам или только к одной
+        book, sheet = united_file([united_row(0), united_row(0)], headers)
+        sheet['T2'], sheet['T3'] = '2-s2.0-7', '2-s2.0-8'
+        for decisions, filled in [([SAME, SAME], 0), ([SAME, DIFFERENT], 1)]:
+            self.assertEqual(self.enrich(saved(book), [article(0, EID=None)], decisions=decisions)[1]['DOI'], filled)
+        # DOI скопирован в строку другой статьи
+        book, sheet = united_file([united_row(0, **{'Art. No.': 1})], headers)
+        sheet['S2'] = '10.1000/Test.0'
+        self.assertEqual(self.enrich(saved(book), [article(0, **{'Art. No.': 2})])[1]['EID'], 0)
 
     def test_two_scopus_records_for_one_row(self):
         book, _ = united_file([united_row(0)])

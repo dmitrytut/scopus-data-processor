@@ -2,13 +2,15 @@
 Сопоставление публикаций: идентификаторы, затем точное название с подтверждением
 авторами и журналом. Похожее название только предлагает пару на ручную проверку.
 """
+import itertools
 import re
 import unicodedata
+from collections import Counter
 
 import pandas as pd
 from fuzzywuzzy import fuzz
 
-IDENTIFIERS = {'DOI': r'10\.\d{4,9}/\S+', 'EID': r'2-s2\.0-\d+'}
+IDENTIFIERS = {'DOI': r'10\.\d{4,9}/[^\s"]+', 'EID': r'2-s2\.0-\d+'}
 LOCATORS = ('Volume', 'Issue', 'Page start', 'Art. No.')
 # «Editorial», «Preface» и подобные названия повторяются в одном журнале у разных статей
 SHORT_TITLE_WORDS = 5
@@ -23,8 +25,11 @@ def normalize_title(title):
     return re.sub(r'[\W_]+', ' ', unicodedata.normalize('NFKC', str(title)).casefold()).strip()
 
 
-def _identifier(value, pattern):
-    match = None if pd.isna(value) else re.search(pattern, str(value).lower())
+def find_identifier(name, value):
+    """
+    Извлекает DOI или EID из текста, например из ссылки. Возвращает '', если его там нет.
+    """
+    match = None if pd.isna(value) else re.search(IDENTIFIERS[name], str(value), re.IGNORECASE)
     return match.group().rstrip('.,;') if match else ''
 
 
@@ -35,18 +40,27 @@ def _locator(value):
 
 
 def _surnames(authors):
+    """Фамилия каждого автора; '' - фамилию выделить не удалось."""
     if pd.isna(authors):
-        return set()
+        return []
     text = unicodedata.normalize('NFKD', str(authors).casefold()).replace('ı', 'i')
     text = ''.join(char for char in text if not unicodedata.combining(char))
-    surnames = set()
-    for author in re.sub(r'\(\d+\)', '', text).split(';'):
+    surnames = []
+    for author in filter(str.strip, re.sub(r'\(\d+\)', '', text).split(';')):
         if ',' in author:
             surname = author.split(',')[0]
         else:  # "Фамилия И.О." без запятой
             surname = ''.join(word for word in author.split() if '.' not in word and len(word) > 1)
-        surnames.add(re.sub(r'\W+', '', surname))
-    return surnames - {''}
+        surnames.append(re.sub(r'\W+', '', surname))
+    return surnames
+
+
+def _author_ids(full_names):
+    """Scopus ID каждого автора; '' - ID не указан."""
+    if pd.isna(full_names):
+        return []
+    found = [re.search(r'\((\d{6,})\)', author) for author in str(full_names).split(';') if author.strip()]
+    return [match.group(1) if match else '' for match in found]
 
 
 def make_records(df):
@@ -63,20 +77,23 @@ def make_records(df):
             'title': normalize_title(row['Title']),
             'journal': normalize_title(row.get('Source title')),
             'year': None if pd.isna(year) else int(year),
-            'author_ids': set(re.findall(r'\((\d{6,})\)', f"{row.get('Author full names')} {authors}")),
+            # Полные имена с ID иногда сдвинуты в соседний столбец
+            'author_ids': max(_author_ids(row.get('Author full names')), _author_ids(authors), key=any),
             'surnames': _surnames(authors),
         }
-        record.update({name: _identifier(row.get(name), pattern) for name, pattern in IDENTIFIERS.items()})
+        record.update({name: find_identifier(name, row.get(name)).lower() for name in IDENTIFIERS})
         record.update({name: _locator(row.get(name)) for name in LOCATORS})
         records.append(record)
     return records
 
 
 def _same_authors(a, b):
-    return any(
-        a[key] and b[key] and 2 * len(a[key] & b[key]) >= max(len(a[key]), len(b[key]))
-        for key in ('author_ids', 'surnames')
-    )
+    for key in ('author_ids', 'surnames'):
+        shared = Counter(filter(None, a[key])) & Counter(filter(None, b[key]))
+        # Считаем от всех авторов, а не только от тех, у кого указан ID
+        if shared and 2 * sum(shared.values()) >= max(len(a[key]), len(b[key])):
+            return True
+    return False
 
 
 def _same_journal(a, b):
@@ -95,9 +112,17 @@ def _year_gap(a, b):
     return 0 if a['year'] is None or b['year'] is None else abs(a['year'] - b['year'])
 
 
+def _different_ids(a, b):
+    return [f'different {name}' for name in _conflicts(a, b, IDENTIFIERS)]
+
+
+def _different_places(a, b):
+    return [f'different {name} ({a[name]} / {b[name]})' for name in _conflicts(a, b, LOCATORS)]
+
+
 def _title_doubts(a, b):
     """Что мешает считать одинаковое название доказательством."""
-    doubts = [f'different {name}' for name in _conflicts(a, b, (*IDENTIFIERS, *LOCATORS))]
+    doubts = _different_ids(a, b) + _different_places(a, b)
     if _year_gap(a, b) > 1:
         doubts.append('years differ by more than 1')
     if not _same_journal(a, b):
@@ -109,6 +134,17 @@ def _title_doubts(a, b):
         # Страница не доказательство: многие номера начинаются с редакционной статьи на странице 1
         if 'Art. No.' not in place and not {'Volume', 'Issue'} <= set(place):
             doubts.append('short title, issue or article number not confirmed')
+    return doubts
+
+
+def _identifier_doubts(a, b, titles_differ):
+    """Что мешает считать общий DOI или EID доказательством: его могли скопировать в чужую строку."""
+    doubts = _different_ids(a, b)
+    if titles_differ:
+        doubts.append('titles differ')
+    doubts += _different_places(a, b)
+    if any(a['surnames']) and any(b['surnames']) and not _same_authors(a, b):
+        doubts.append('different authors')
     return doubts
 
 
@@ -126,12 +162,12 @@ def compare(a, b, threshold):
     if not shared_ids and similarity < threshold:
         return None
 
-    other_ids = [f'different {name}' for name in _conflicts(a, b, IDENTIFIERS)]
     if shared_ids:
         fact = 'Same ' + ' and '.join(shared_ids)
-        doubts = other_ids
-        if a['title'] and b['title'] and similarity < threshold:
-            doubts = doubts + ['titles differ']
+        # DOI, EID и название вместе надёжнее страниц, которые меняются после публикации
+        certain = len(shared_ids) == len(IDENTIFIERS) and a['title'] and a['title'] == b['title']
+        titles_differ = a['title'] and b['title'] and similarity < threshold
+        doubts = [] if certain else _identifier_doubts(a, b, titles_differ)
         verdict = 'review' if doubts else 'same'
     elif a['title'] == b['title']:
         fact = 'Same title'
@@ -143,9 +179,9 @@ def compare(a, b, threshold):
         if _year_gap(a, b) > 1:
             return None
         fact = f'Similar title ({similarity}%)'
-        doubts = other_ids
+        doubts = _different_ids(a, b)
         mistyped = _same_authors(a, b) and _same_journal(a, b) and _shared(a, b, ('Page start', 'Art. No.'))
-        verdict = 'different' if other_ids and not mistyped else 'review'
+        verdict = 'different' if doubts and not mistyped else 'review'
 
     return {
         'verdict': verdict,
@@ -154,48 +190,59 @@ def compare(a, b, threshold):
     }
 
 
-def _find(record, candidates, threshold):
-    matches = []
-    for row, candidate in candidates:
-        match = compare(record, candidate, threshold)
-        if match:
-            matches.append({**match, 'row': row})
-    return matches
-
-
-def _prefer_same(matches):
-    return [match for match in matches if match['verdict'] == 'same'] or matches
-
-
-def match_united(source, united, threshold):
+def _contested(records, threshold):
     """
-    Ищет каждую запись Scopus во всей United. Возвращает список совпадений на каждую запись.
-    """
-    found = [_find(record, enumerate(united), threshold) for record in source]
+    Возвращает номера записей из групп, где запись без части данных связывает противоречащие друг другу.
 
-    claims = {}
-    for index, matches in enumerate(found):
-        for match in matches:
-            if match['verdict'] == 'same':
-                claims.setdefault(match['row'], []).append((index, match))
-    for claim in claims.values():
-        # Разные публикации не могут обе быть одной строкой United
-        if any(len({source[index][name] for index, _ in claim} - {''}) > 1 for name in IDENTIFIERS):
-            for _, match in claim:
-                if not match['by_id']:
+    Пример: одинаковые названия с DOI a, без DOI и с DOI b. К какой из двух относится средняя, неизвестно.
+    """
+    groups = {}
+    for index, record in enumerate(records):
+        for name in ('title', *IDENTIFIERS):
+            if record[name]:
+                groups.setdefault((name, record[name]), []).append(index)
+    links = {}
+    for group in groups.values():
+        for a, b in itertools.combinations(group, 2):
+            match = compare(records[a], records[b], threshold)
+            if match and match['verdict'] == 'same':
+                links.setdefault(a, set()).add(b)
+                links.setdefault(b, set()).add(a)
+
+    contested, seen = set(), set()
+    for start in links:
+        if start in seen:
+            continue
+        linked, queue = set(), [start]
+        while queue:
+            index = queue.pop()
+            if index not in linked:
+                linked.add(index)
+                queue.extend(links[index])
+        seen |= linked
+        if any(len({records[index][name] for index in linked} - {''}) > 1 for name in (*IDENTIFIERS, *LOCATORS)):
+            contested |= linked
+    return contested
+
+
+def match_articles(source, united, threshold):
+    """
+    Ищет каждую запись Scopus во всей United и среди остальных записей Scopus.
+
+    Возвращает на каждую запись список (где найдено, результат compare с номером строки row).
+    """
+    contested = _contested([*source, *united], threshold)
+    found = [[] for _ in source]
+    for index, record in enumerate(source):
+        for where, candidates in (('United', united), ('Scopus', source[:index])):
+            for row, candidate in enumerate(candidates):
+                match = compare(record, candidate, threshold)
+                if not match:
+                    continue
+                if match['verdict'] == 'same' and not match['by_id'] and index in contested:
                     match['verdict'] = 'review'
-                    match['reason'] += ', but several different Scopus records match this row'
-
-    return [_prefer_same(matches) for matches in found]
-
-
-def match_within(records, known, rows, threshold):
-    """
-    Ищет повторы внутри Scopus: каждую запись из rows сравнивает с known и предыдущими из rows.
-    """
-    candidates = [(row, records[row]) for row in known]
-    result = {}
-    for row in rows:
-        result[row] = _prefer_same(_find(records[row], candidates, threshold))
-        candidates.append((row, records[row]))
-    return result
+                    match['reason'] += ', but it also matches contradicting records'
+                found[index].append((where, {**match, 'row': row}))
+                if where == 'Scopus':
+                    found[row].append((where, {**match, 'row': index}))
+    return found

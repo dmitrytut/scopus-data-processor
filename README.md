@@ -76,14 +76,15 @@ Year filters apply only to Scopus articles. Each article is compared with the wh
 |---|---|
 | Same DOI or EID | Duplicate |
 | Same title, authors and journal, years at most 1 apart | Duplicate |
-| Same DOI or EID, but the other identifier or the title differs | Manual review |
+| Same DOI or EID, but the other identifier, title, authors, volume, issue, page or article number contradicts it | Manual review |
 | Same title, but different DOI/EID, volume, issue, page or article number, years more than 1 apart, or authors or journal not confirmed | Manual review |
-| Several Scopus records with different DOI/EID match one United row by title | Manual review |
+| Same title, but the article also matches records that contradict each other, for example with different DOI | Manual review |
 | Similar title (above the threshold), years at most 1 apart, no DOI/EID to compare | Manual review |
 | Similar title, different DOI/EID | New article, noted in the report |
 
 - Titles are compared without case, punctuation and spacing.
-- Authors are confirmed when at least half of them match by Scopus author ID or surname.
+- Missing data is not a contradiction. If DOI, EID and title all match, other differences are ignored.
+- Authors are confirmed when at least half of the longer author list matches by Scopus author ID or surname.
 - Short titles (up to 5 words, such as "Editorial") also need the same article number, or the same volume and issue.
 - Similar titles with different DOI/EID still go to manual review if authors, journal and page or article number match.
 
